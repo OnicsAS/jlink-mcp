@@ -358,6 +358,16 @@ export abstract class ProbeBackend {
   /** Set probe serial number at runtime (for multi-probe setups) */
   setSerialNumber(_serialNumber: string | undefined): void { /* unsupported by default */ }
 
+  /** Get configured remote J-Link host/IP, if any */
+  getIpAddress(): string | undefined { return undefined; }
+
+  /**
+   * Point the probe at a remote J-Link (one reachable over the network via a
+   * J-Link Remote Server) instead of a USB-attached one. Mutually exclusive
+   * with the serial number — setting this clears that, and vice versa.
+   */
+  setIpAddress(_ipAddress: string | undefined): void { /* unsupported by default */ }
+
   /** List connected probes / scan for devices. Returns human-readable text. */
   abstract listDevices(): Promise<CommandResult>;
 

@@ -30,6 +30,33 @@
 
 ---
 
+## This fork
+
+This directory is a vendored, locally modified fork of the upstream
+[`Klievan/jlink-mcp`](https://github.com/Klievan/jlink-mcp) project, checked
+into this repo at `onics/vendor/jlink-mcp` rather than pulled in as a
+published npm/marketplace package. Upstream changes are not picked up
+automatically — bringing in a new upstream release means re-applying the
+change below by hand.
+
+Local changes from upstream:
+
+- **J-Link Remote support.** Upstream only drives a J-Link probe attached to
+  the machine the MCP server runs on. This fork adds support for a J-Link
+  Remote Server running on a separate (Windows) host, so the MCP server can
+  reach a probe over the network — see `jlink.ipAddress` in
+  `.vscode/settings.json` and the `JLINK_FLASH_COMMAND` wiring in this repo's
+  `.mcp.json`.
+- **Flashing goes through `west`, not `JLinkExe` directly.** The `flash` tool
+  no longer runs its own upstream `JLinkExe` command sequence against the
+  probe. Instead it runs `onics/tools/scripts/flash_jlink_remote.sh`, which
+  performs the same `west flash` invocation as this project's own
+  "zephyr: flash via jlink remote" task in `.vscode/tasks.json` — the same
+  flashing path everyone already uses outside of Claude. This was a deliberate
+  swap: the upstream `JLinkExe` sequence proved unreliable against the remote
+  server, and reusing `west flash` keeps exactly one flashing code path for
+  the whole project instead of two that can drift apart.
+
 ## See it work
 
 <p align="center">

@@ -1,3 +1,4 @@
+import { spawn } from "child_process";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
@@ -88,13 +89,16 @@ export class JLinkMcpServer {
       async () => {
         const result = await probe.listDevices();
         const sn = probe.getSerialNumber();
+        const ip = probe.getIpAddress();
         const lines = [
           `Probe: ${probe.displayName}`,
           `Currently configured device: ${probe.getDeviceName()}`,
           `Device configured: ${probe.isDeviceConfigured() ? "Yes" : "NO - use set_device to configure"}`,
-          `Configured probe serial: ${sn || "Not set (auto-connect if single probe)"}`,
+          ip
+            ? `Configured remote: ${ip} (via J-Link Remote Server)`
+            : `Configured probe serial: ${sn || "Not set (auto-connect if single probe)"}`,
           "",
-          "--- Scan Results ---",
+          ip ? "--- Remote Connect Attempt ---" : "--- Scan Results ---",
           result.output || result.rawOutput || "(no output)",
         ];
         return { content: [{ type: "text", text: lines.join("\n") }] };
@@ -130,11 +134,14 @@ export class JLinkMcpServer {
           const why = (scan.rawOutput || scan.output).split("\n")
             .find((l) => /fail|error|cannot/i.test(l))?.trim();
 
+          const ip = probe.getIpAddress();
           if (found) {
             const probeMatches = (scan.output || scan.rawOutput).match(/j-link\[\d+\]/gi);
             const count = probeMatches ? probeMatches.length : 1;
             const sn = probe.getSerialNumber();
-            if (count > 1 && !sn) {
+            if (ip) {
+              lines.push(`OK    probe — connected via J-Link Remote Server at ${ip}`);
+            } else if (count > 1 && !sn) {
               lines.push(`BLOCK probe — ${count} probes detected. Select target probe with set_serial_number.`);
               blocked = true;
             } else if (sn) {
@@ -142,6 +149,10 @@ export class JLinkMcpServer {
             } else {
               lines.push(`OK    probe — connected`);
             }
+          } else if (ip) {
+            lines.push(`BLOCK probe — could not reach J-Link Remote Server at ${ip}${why ? ` (${why})` : ""}. ` +
+              `Check it is running there and that this host can reach it.`);
+            blocked = true;
           } else {
             lines.push(`BLOCK probe — none detected${why ? ` (${why})` : ""}. Check the USB cable, and that no ` +
               `other tool holds it — a J-Link serves one client at a time.`);
@@ -287,6 +298,25 @@ export class JLinkMcpServer {
         return { content: [{ type: "text", text: sn
           ? `Probe serial number set to "${sn}". Subsequent operations will target this probe.`
           : "Probe serial number cleared. Probe will auto-select if only one is connected." }] };
+      }
+    );
+
+    this.server.tool(
+      "set_ip_address",
+      "Point the probe at a remote J-Link instead of a USB-attached one — one reachable over the " +
+      "network via a J-Link Remote Server (JLinkRemoteServer, default port 19020) running on another " +
+      "host. Mutually exclusive with set_serial_number: setting one clears the other.",
+      {
+        ipAddress: z.string().describe(
+          "Host/IP of the machine running J-Link Remote Server (e.g. '192.168.1.50'), or empty string to clear and go back to USB"
+        ),
+      },
+      async ({ ipAddress }) => {
+        const ip = ipAddress.trim();
+        probe.setIpAddress(ip || undefined);
+        return { content: [{ type: "text", text: ip
+          ? `Probe IP address set to "${ip}". Subsequent operations will connect to it over the network via J-Link Remote Server.`
+          : "Probe IP address cleared. Probe will connect via USB." }] };
       }
     );
 
@@ -713,12 +743,26 @@ export class JLinkMcpServer {
     // FLASH
     // ═══════════════════════════════════════════════════════════════
 
-    this.server.tool("flash", "Flash firmware to the target device",
+    // ONICS: when JLINK_FLASH_COMMAND is set, flash runs that shell command instead
+    // of the JLinkExe loadfile sequence (e.g. a script wrapping `west flash`).
+    const flashCommand = process.env.JLINK_FLASH_COMMAND;
+    this.server.tool("flash",
+      flashCommand
+        ? `Flash firmware to the target device by running the configured flash command (${flashCommand}). filePath is optional; without it the command flashes its default image. baseAddress is ignored.`
+        : "Flash firmware to the target device",
       {
-        filePath: z.string().describe("Path to firmware file (.hex, .bin, .elf)"),
+        filePath: z.string().optional().describe("Path to firmware file (.hex, .bin, .elf)"),
         baseAddress: z.string().optional().describe("Base address for .bin files (hex)"),
       },
       async ({ filePath, baseAddress }) => {
+        if (flashCommand) {
+          const text = await this.withGdbSessionRestored("flashing", () =>
+            JLinkMcpServer.runFlashCommand(flashCommand, filePath));
+          return { content: [{ type: "text", text }] };
+        }
+        if (!filePath) {
+          return { content: [{ type: "text", text: "filePath is required" }] };
+        }
         const g = this.requireDevice(); if (g) return g;
         const addr = baseAddress ? parseInt(baseAddress, 16) : undefined;
         const text = await this.withGdbSessionRestored("flashing", async () => {
@@ -1316,6 +1360,7 @@ export class JLinkMcpServer {
           device: probe.getDeviceName(),
           deviceConfigured: probe.isDeviceConfigured(),
           serialNumber: probe.getSerialNumber(),
+          ipAddress: probe.getIpAddress(),
           supportsRTT: probe.supportsRTT(),
           gdbServer: probe.getGDBServerStatus(),
         }, null, 2) }] };
@@ -1382,6 +1427,38 @@ export class JLinkMcpServer {
   /** True when no SVD is loaded, so peripheral reads cannot be decoded. */
   private get svdMissing(): boolean {
     return !!this.svd.unavailableReason();
+  }
+
+  /**
+   * ONICS: run JLINK_FLASH_COMMAND through bash, with the image path (if any)
+   * appended as a quoted argument. Returns the exit status and the output tail —
+   * west prints the J-Link log, and on failure the end of it says why.
+   */
+  private static runFlashCommand(command: string, filePath?: string): Promise<{ success: boolean; text: string }> {
+    const timeoutMs = 300_000;
+    const maxLines = 60;
+    const quoted = filePath ? ` '${filePath.replace(/'/g, "'\\''")}'` : "";
+    return new Promise((resolve) => {
+      const child = spawn("bash", ["-c", command + quoted], { stdio: ["ignore", "pipe", "pipe"] });
+      let output = "";
+      child.stdout.on("data", (d) => { output += d.toString(); });
+      child.stderr.on("data", (d) => { output += d.toString(); });
+      const timer = setTimeout(() => child.kill("SIGTERM"), timeoutMs);
+      const finish = (success: boolean, header: string) => {
+        clearTimeout(timer);
+        const lines = output.trimEnd().split("\n");
+        const tail = lines.length > maxLines
+          ? [`... (${lines.length - maxLines} earlier lines omitted)`, ...lines.slice(-maxLines)]
+          : lines;
+        resolve({ success, text: `${header}\n\n${tail.join("\n")}` });
+      };
+      child.on("error", (err) => finish(false, `Flash failed: could not run flash command: ${err.message}`));
+      child.on("close", (code, signal) => {
+        if (code === 0) finish(true, `Flashed via: ${command}${quoted}`);
+        else if (signal) finish(false, `Flash failed: command killed by ${signal} (timeout ${timeoutMs / 1000}s)`);
+        else finish(false, `Flash failed: command exited with code ${code}`);
+      });
+    });
   }
 
   private static resultText(

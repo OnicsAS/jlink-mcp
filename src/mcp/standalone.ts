@@ -9,9 +9,15 @@
  *   J-Link:
  *     JLINK_DEVICE, JLINK_INSTALL_DIR, JLINK_INTERFACE, JLINK_SPEED,
  *     JLINK_SERIAL, JLINK_GDB_PORT, JLINK_RTT_PORT, JLINK_SWO_PORT
+ *     JLINK_IP       - host/IP of a J-Link Remote Server to dial instead of
+ *                      a USB-attached probe. Mutually exclusive with
+ *                      JLINK_SERIAL.
  *     JLINK_RTT_ADDR - address of the RTT control block (your _SEGGER_RTT
  *                      symbol). Lets RTT be recovered after a target reset,
  *                      which otherwise stops collection for good.
+ *     JLINK_FLASH_COMMAND - (ONICS) shell command the flash tool runs instead
+ *                      of JLinkExe loadfile; the image path, when given, is
+ *                      appended as one quoted argument. Read in server.ts.
  *
  *   OpenOCD:
  *     OPENOCD_BINARY, OPENOCD_INTERFACE, OPENOCD_TARGET,
@@ -67,6 +73,7 @@ function buildProbeConfig(): ProbeFactoryConfig {
           interface: (env("JLINK_INTERFACE") as "SWD" | "JTAG") || undefined,
           speed: env("JLINK_SPEED") ? Number(env("JLINK_SPEED")) : undefined,
           serialNumber: env("JLINK_SERIAL"),
+          ipAddress: env("JLINK_IP"),
           gdbPort: env("JLINK_GDB_PORT") ? Number(env("JLINK_GDB_PORT")) : undefined,
           rttTelnetPort: env("JLINK_RTT_PORT") ? Number(env("JLINK_RTT_PORT")) : undefined,
           rttControlBlockAddress: env("JLINK_RTT_ADDR") ? Number(env("JLINK_RTT_ADDR")) : undefined,

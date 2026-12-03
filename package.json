@@ -262,7 +262,6 @@
     "build": "npm run compile && npm run bundle",
     "prepublishOnly": "npm run build",
     "vscode:prepublish": "npm run build",
-    "package": "npm run build && vsce package",
     "lint": "tsc --noEmit",
     "test": "npm run test:unit",
     "test:unit": "npm run clean:test && tsc -p tsconfig.test.json && node --test out-test/test/unit/*.test.js",
@@ -280,9 +279,11 @@
     "@types/node": "^25.5.2",
     "@types/sax": "^1.2.7",
     "@types/vscode": "^1.110.0",
-    "@vscode/vsce": "^3.7.1",
     "esbuild": "^0.28.0",
     "typescript": "^6.0.2"
   },
-  "mcpName": "io.github.Klievan/jlink-mcp"
+  "mcpName": "io.github.Klievan/jlink-mcp",
+  "allowScripts": {
+    "esbuild@0.28.2": true
+  }
 }

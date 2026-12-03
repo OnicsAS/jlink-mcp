@@ -23,6 +23,12 @@ export interface JLinkConfig {
   interface: "SWD" | "JTAG";
   speed: number;
   serialNumber?: string;
+  /**
+   * Host/IP of a J-Link Remote Server to dial instead of a USB-attached
+   * probe. Mutually exclusive with serialNumber — whichever was set last
+   * wins; see setSerialNumber/setIpAddress.
+   */
+  ipAddress?: string;
   gdbPort: number;
   rttTelnetPort: number;
   /**
@@ -112,6 +118,7 @@ export class JLinkBackend extends ProbeBackend {
       interface: config.interface || "SWD",
       speed: config.speed || 4000,
       serialNumber: config.serialNumber,
+      ipAddress: config.ipAddress,
       gdbPort: config.gdbPort || 2331,
       rttTelnetPort: config.rttTelnetPort || 19021,
       rttControlBlockAddress: config.rttControlBlockAddress,
@@ -162,7 +169,9 @@ export class JLinkBackend extends ProbeBackend {
       ...(opts.autoconnect === false ? [] : ["-autoconnect", "1"]),
       "-NoGui", "1",
     ];
-    if (this.config.serialNumber) {
+    if (this.config.ipAddress) {
+      args.push("-IP", this.config.ipAddress);
+    } else if (this.config.serialNumber) {
       args.push("-SelectEmuBySN", this.config.serialNumber);
     }
 
@@ -204,7 +213,9 @@ export class JLinkBackend extends ProbeBackend {
         } else if (raw.includes("failed to open dll") || raw.includes("no j-link") || raw.includes("no emulators found")) {
           result.success = false;
           result.errorCode = ProbeErrorCode.PROBE_NOT_FOUND;
-          result.suggestedAction = "No J-Link probe found. Check USB connection.";
+          result.suggestedAction = this.config.ipAddress
+            ? `No J-Link probe found at ${this.config.ipAddress}. Check that J-Link Remote Server is running there and reachable.`
+            : "No J-Link probe found. Check USB connection.";
         }
         resolve(result);
       });
@@ -702,7 +713,8 @@ export class JLinkBackend extends ProbeBackend {
       // lifetime explicitly via `stopGDBServer()` / `dispose()`.
       "-vd", "-noir", "-LocalhostOnly", "1", "-NoGui", "1",
     ];
-    if (this.config.serialNumber) args.push("-select", `USB=${this.config.serialNumber}`);
+    if (this.config.ipAddress) args.push("-select", `IP=${this.config.ipAddress}`);
+    else if (this.config.serialNumber) args.push("-select", `USB=${this.config.serialNumber}`);
 
     // Retry a probe that is busy. The usual cause is the previous session's
     // server: killed a moment ago, but the USB device is not free the instant
@@ -862,7 +874,21 @@ export class JLinkBackend extends ProbeBackend {
   setSerialNumber(serialNumber: string | undefined): void {
     const cleaned = serialNumber?.trim();
     this.config.serialNumber = cleaned ? cleaned : undefined;
+    // USB and a remote IP target different transports; selecting one by
+    // serial only makes sense once the other is out of the way.
+    if (this.config.serialNumber) this.config.ipAddress = undefined;
     log(`[J-Link] Probe serial number set to ${this.config.serialNumber ?? "(cleared)"}`);
+  }
+
+  getIpAddress(): string | undefined {
+    return this.config.ipAddress;
+  }
+
+  setIpAddress(ipAddress: string | undefined): void {
+    const cleaned = ipAddress?.trim();
+    this.config.ipAddress = cleaned ? cleaned : undefined;
+    if (this.config.ipAddress) this.config.serialNumber = undefined;
+    log(`[J-Link] Probe IP address set to ${this.config.ipAddress ?? "(cleared)"}`);
   }
 
   /**
@@ -880,8 +906,18 @@ export class JLinkBackend extends ProbeBackend {
   }
 
   async listDevices(): Promise<CommandResult> {
+    if (this.config.ipAddress) {
+      // There is no USB-style "enumerate" for a network target. -IP eagerly
+      // dials the configured host, so a successful connect here is the
+      // honest equivalent of a USB scan finding a probe.
+      return this.runJLinkExeSimple(["-NoGui", "1", "-IP", this.config.ipAddress], []);
+    }
     // Run ShowEmuList without specifying a device to see connected probes
-    const args = ["-NoGui", "1"];
+    return this.runJLinkExeSimple(["-NoGui", "1"], ["ShowEmuList"]);
+  }
+
+  /** Spawn JLinkExe with the given args/stdin, no preflight, no failure classification. */
+  private runJLinkExeSimple(args: string[], stdinCommands: string[]): Promise<CommandResult> {
     return new Promise<CommandResult>((resolve) => {
       const proc = spawn(this.jlinkExe, args, { stdio: ["pipe", "pipe", "pipe"] });
       let stdout = "", stderr = "";
@@ -891,7 +927,7 @@ export class JLinkBackend extends ProbeBackend {
       }, 10000);
       proc.stdout?.on("data", (d: Buffer) => { stdout += d.toString(); });
       proc.stderr?.on("data", (d: Buffer) => { stderr += d.toString(); });
-      proc.stdin?.write("ShowEmuList\nexit\n");
+      proc.stdin?.write(stdinCommands.concat(["exit"]).join("\n") + "\n");
       proc.stdin?.end();
       proc.on("error", (err) => {
         clearTimeout(timer);
